@@ -20,8 +20,8 @@ body{{margin:0;font-family:sans-serif}}
 .cut img{{display:block;width:100%}}
 .bubble{{position:absolute;cursor:pointer;background-repeat:no-repeat;
   transition:transform .15s ease}}
-.bubble.active{{transform:scale(1.12);border-radius:12px;z-index:2;
-  box-shadow:0 4px 16px rgba(0,0,0,.35)}}
+.bubble.active{{transform:scale(1.12);border-radius:50%;z-index:2;
+  box-shadow:0 4px 16px rgba(0,0,0,.35)}}  /* 50% = bbox 내접 타원 ≈ 말풍선 모양 */
 .play{{position:absolute;right:-{GUTTER - 8}px;top:50%;transform:translateY(-50%);
   width:40px;height:40px;border-radius:50%;border:none;cursor:pointer;
   background:#ff4b4b;color:#fff;font-size:15px}}

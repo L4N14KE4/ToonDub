@@ -82,7 +82,18 @@ def cast_voices(characters: list[Character]) -> dict[str, str]:
     return casting
 
 
-def synthesize_cut(cut: Cut, casting: dict[str, str], api_key: str = "") -> tuple[Path | None, bool]:
+def build_profiles(characters: list[Character]) -> dict[str, str]:
+    """컷마다 독립 호출되는 TTS에 매번 같은 톤 기준점을 주기 위한 화자 프로필."""
+    gender_ko = {"male": "남성", "female": "여성"}
+    return {
+        c.name: ", ".join(filter(None, [gender_ko.get(c.gender), c.personality]))
+        for c in characters
+    }
+
+
+def synthesize_cut(cut: Cut, casting: dict[str, str],
+                   profiles: dict[str, str] | None = None,
+                   api_key: str = "") -> tuple[Path | None, bool]:
     """반환: (WAV 경로, 캐시 히트 여부). 대사 없는 컷은 (None, False)."""
     # set은 순서가 비결정이라 캐시 키가 흔들린다 → dict.fromkeys로 등장 순서 유지
     speakers = [s for s in dict.fromkeys(
@@ -99,8 +110,11 @@ def synthesize_cut(cut: Cut, casting: dict[str, str], api_key: str = "") -> tupl
         for l in cut.lines if l.kind == "dialogue" and l.speaker in speakers
     )
     # TTS 모델은 system_instruction 미지원(400) → 전역 톤 지시를 프롬프트 선두에 넣는다
+    profile = "; ".join(f"{s}: {profiles[s]}" for s in speakers
+                        if profiles and s in profiles)
     prompt = (f"연기 지시: {TTS_STYLE}\n"
-              f"다음 웹툰 장면의 대화를 자연스러운 한국어 연기로 읽어주세요. {style}.\n\n{script}")
+              + (f"화자 고정 프로필(모든 대사에서 이 톤 유지): {profile}\n" if profile else "")
+              + f"다음 웹툰 장면의 대화를 자연스러운 한국어 연기로 읽어주세요. {style}.\n\n{script}")
 
     path = CACHE_DIR / f"{cache_key(TTS_MODEL, prompt, *(f'{s}={casting[s]}' for s in speakers))}.wav"
     if path.exists():

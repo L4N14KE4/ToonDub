@@ -27,22 +27,29 @@ def slice_strip(img_bytes: bytes, max_cuts: int = 6) -> list[bytes]:
                 gaps.append((start + y) // 2)
             start = None
 
-    bounds = [0] + [g for g in gaps if MIN_CUT <= g <= h - MIN_CUT] + [h]
-    merged = [0]
-    for b in bounds[1:]:
-        if b - merged[-1] >= MIN_CUT:
-            merged.append(b)
-    merged[-1] = h
+    # 균일한 목표 높이가 기본. 목표 지점 허용범위 안에 여백이 없으면
+    # (= 장면이 길게 이어지는 경우) 다음 여백까지 그 컷을 길게 자른다.
+    target = h / max_cuts
+    tol = target * 0.35
+    bounds = [0]
+    while len(bounds) < max_cuts:
+        ideal = bounds[-1] + target
+        ahead = [g for g in gaps if g >= bounds[-1] + MIN_CUT]
+        if not ahead or ideal >= h - MIN_CUT:
+            break
+        near = [g for g in ahead if abs(g - ideal) <= tol]
+        cut_at = (min(near, key=lambda g: abs(g - ideal)) if near
+                  else next((g for g in ahead if g > ideal), None))
+        if cut_at is None or cut_at >= h - MIN_CUT:
+            break
+        bounds.append(cut_at)
+    bounds.append(h)
 
-    if len(merged) == 2:  # 여백 미검출 → 등분 폴백
+    if len(bounds) == 2:  # 여백 미검출 → 균일 등분 폴백
         n = min(max_cuts, max(2, round(h / (w * 4))))
-        merged = [h * i // n for i in range(n + 1)]
+        bounds = [h * i // n for i in range(n + 1)]
 
-    while len(merged) - 1 > max_cuts:  # 가장 작은 인접 조각 쌍부터 병합
-        i = min(range(1, len(merged) - 1), key=lambda i: merged[i + 1] - merged[i - 1])
-        merged.pop(i)
-
-    return [_png(img.crop((0, a, w, b))) for a, b in zip(merged, merged[1:])]
+    return [_png(img.crop((0, a, w, b))) for a, b in zip(bounds, bounds[1:])]
 
 
 def _png(img: Image.Image) -> bytes:

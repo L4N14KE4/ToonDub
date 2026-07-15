@@ -2,7 +2,7 @@
 import streamlit as st
 
 import config
-from gemini_client import cast_voices, extract_episode, synthesize_cut
+from gemini_client import build_profiles, cast_voices, extract_episode, synthesize_cut
 from slicer import slice_strip
 
 st.set_page_config(page_title="ToonDub", page_icon="🎧", layout="wide")
@@ -33,11 +33,12 @@ if files and st.button("▶ 오디오 드라마 만들기", type="primary"):
         if hit:
             hits.append("대본")
         casting = cast_voices(episode.characters)
+        profiles = build_profiles(episode.characters)
         audio, errors, tts_hits = {}, {}, 0
         for i, cut in enumerate(episode.cuts, 1):
             status.update(label=f"컷 {i}/{len(episode.cuts)} 더빙 중...")
             try:
-                path, hit = synthesize_cut(cut, casting, api_key)
+                path, hit = synthesize_cut(cut, casting, profiles, api_key)
                 audio[cut.index] = path
                 tts_hits += hit
             except Exception as e:  # 컷 단위 격리 — 나머지 컷은 계속 (spec §7)
@@ -47,7 +48,7 @@ if files and st.button("▶ 오디오 드라마 만들기", type="primary"):
         status.update(label="완료", state="complete")
 
     st.session_state.update(
-        episode=episode, casting=casting, images=images,
+        episode=episode, casting=casting, profiles=profiles, images=images,
         audio=audio, errors=errors, cache_hits=hits, api_key=api_key,
     )
     if hits:
@@ -82,7 +83,7 @@ if "episode" in st.session_state:
             for i, cut in enumerate(episode.cuts, 1):
                 status.update(label=f"컷 {i}/{len(episode.cuts)} 재더빙 중...")
                 try:
-                    p, _ = synthesize_cut(cut, new_casting, s.get("api_key", ""))
+                    p, _ = synthesize_cut(cut, new_casting, s.get("profiles"), s.get("api_key", ""))
                     audio[cut.index] = p
                 except Exception as e:
                     errors[cut.index] = str(e)
@@ -110,7 +111,7 @@ if "episode" in st.session_state:
                 st.error(f"더빙 실패: {s['errors'][cut.index]}")
                 if st.button("재시도", key=f"retry{cut.index}"):
                     try:
-                        p, _ = synthesize_cut(cut, casting, s.get("api_key", ""))
+                        p, _ = synthesize_cut(cut, casting, s.get("profiles"), s.get("api_key", ""))
                         s["audio"][cut.index] = p
                         del s["errors"][cut.index]
                         st.rerun()

@@ -5,7 +5,7 @@
 import sys
 
 from config import MAX_CUTS, SAMPLES_DIR
-from gemini_client import cast_voices, extract_episode, synthesize_cut
+from gemini_client import build_profiles, cast_voices, extract_episode, synthesize_cut
 from slicer import slice_strip
 
 
@@ -23,12 +23,13 @@ def main():
         print(f"      인물: {c.name} ({c.gender}) — {c.personality}")
 
     casting = cast_voices(ep.characters)
+    profiles = build_profiles(ep.characters)
     for name, voice in casting.items():
         print(f"      캐스팅: {name} → {voice}")
 
     for cut in ep.cuts:
         try:
-            path, hit = synthesize_cut(cut, casting)
+            path, hit = synthesize_cut(cut, casting, profiles)
         except Exception as e:
             print(f"[3/3] 컷 {cut.index}: 실패 — {e}")
             continue

@@ -17,9 +17,17 @@ ToonDub은 변환 비용을 0에 가깝게 만들어 (1) 중소 웹툰 IP의 오
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-export GEMINI_API_KEY=...
+export GEMINI_API_KEY=...   # AI Studio 키 (https://aistudio.google.com/apikey)
 .venv/bin/streamlit run app.py
 ```
+
+UI 없이 전 과정을 CLI로 검증하려면 (`samples/` 이미지 사용):
+
+```bash
+.venv/bin/python test_pipeline.py
+```
+
+`samples/sample.jpg`에 대한 API 응답 캐시가 리포에 포함되어 있어, 같은 샘플은 API 키·네트워크 없이도 즉시 재생됩니다 (데모 보험).
 
 ## 아키텍처
 
@@ -27,7 +35,11 @@ export GEMINI_API_KEY=...
 [이미지 업로드 (1..6컷)]
         │
         ▼
-[STEP 1: 대본 추출]  gemini-2.5-flash
+[STEP 0: 컷 분할]  slicer.py (로컬)
+  세로 스크롤 원본 → 흰 여백 기준 최대 6컷
+        │
+        ▼
+[STEP 1: 대본 추출]  gemini-3.5-flash
   컷 이미지들 → Episode JSON (structured output)
         │
         ▼
@@ -35,7 +47,7 @@ export GEMINI_API_KEY=...
   등장인물 → 성별/특징 기반 프리셋 목소리 매핑 (최대 2인)
         │
         ▼
-[STEP 3: 컷별 더빙]  gemini-2.5-flash-preview-tts
+[STEP 3: 컷별 더빙]  gemini-3.1-flash-tts-preview
   컷마다 1회 호출 → 멀티스피커 PCM 24kHz → WAV
         │
         ▼
@@ -53,5 +65,9 @@ export GEMINI_API_KEY=...
 | `config.py` | 모델 ID, 목소리 프리셋, 경로 상수 |
 | `models.py` | Pydantic 스키마 (Episode/Cut/Line/Character) |
 | `gemini_client.py` | 대본 추출, TTS 더빙, 캐시 |
+| `slicer.py` | 세로 스크롤 원본 자동 컷 분할 |
+| `test_pipeline.py` | CLI 전 과정 검증 + 사전 캐시 생성 |
+
+모델 ID는 `config.py` 상수로만 관리합니다 — 모델이 바뀌면 그 파일만 수정하면 됩니다.
 
 기능 명세는 `toondub-spec.md` 참고.

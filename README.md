@@ -47,8 +47,10 @@ UI 없이 전 과정을 CLI로 검증하려면 (`samples/` 이미지 사용):
   등장인물 → 성별/특징 기반 프리셋 목소리 매핑 (최대 2인)
         │
         ▼
-[STEP 3: 컷별 더빙]  gemini-3.1-flash-tts-preview
-  컷마다 1회 호출 → 멀티스피커 PCM 24kHz → WAV
+[STEP 3: 통짜 더빙]  gemini-3.1-flash-tts-preview
+  에피소드 전체를 1회 호출로 녹음 (한 테이크 → 목소리 일관성)
+  → 대사 글자 수 비례 예상 위치의 무음에서 컷별 분할
+  → 분할 실패 시 컷마다 1회 호출로 자동 폴백
         │
         ▼
 [STEP 4: 뷰어]  Streamlit

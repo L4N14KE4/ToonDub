@@ -6,9 +6,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 No application code exists yet. The repo currently holds only `toondub-spec.md` and an unrelated `package.json`.
 
-## The spec is the source of truth
+## The spec is the work order; the code has since evolved
 
-`toondub-spec.md` is both the feature spec and the build order for this project — it explicitly doubles as the Claude Code work order. Read it before starting any task. Do not restate its contents here; follow it and let it drift-free.
+`toondub-spec.md` is the original feature spec and build order. Its scope rules (§2) and fallback chains (§9) still govern, but the implementation has deliberately diverged where reality demanded — trust the code and README over the spec on these points:
+
+- Model IDs: spec's `gemini-2.5-*` return 404 for new keys; current IDs live in `config.py`.
+- TTS is single-take: the whole episode is recorded in ONE call (voice consistency), then split at silences nearest to script-length-weighted positions (`synthesize_episode`). Per-cut calls (`synthesize_cut`, spec §6-3) are the automatic fallback, not the primary path.
+- Input can be a full vertical strip; `slicer.py` auto-cuts it (not in spec).
+- TTS models reject `system_instruction` (400) — global style directives go at the top of the prompt (`config.TTS_STYLE`).
 
 Load-bearing points that govern every task:
 

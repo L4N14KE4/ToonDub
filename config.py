@@ -18,7 +18,7 @@ TTS_STYLE = (
 
 # 목소리 프리셋 (spec §6-2). 순서 = 기본 배정 우선순위.
 # 고등학생 캐릭터 통례: 여=Leda(Youthful)/Aoede(Breezy), 남=Puck(Upbeat) — 공식 문서 특성 기준
-MALE_VOICES = ["Puck", "Fenrir", "Charon"]
+MALE_VOICES = ["Charon", "Puck", "Fenrir"]
 FEMALE_VOICES = ["Leda", "Aoede", "Kore"]
 NARRATOR_VOICE = "Zephyr"
 VOICE_DESC = {

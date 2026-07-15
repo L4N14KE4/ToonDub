@@ -30,10 +30,6 @@ body{{margin:0;font-family:sans-serif}}
 """
 
 JS = """
-document.querySelectorAll('.cut').forEach(cut => {
-  const src = cut.querySelector('img').src;  // base64 중복 없이 확대용 배경 재사용
-  cut.querySelectorAll('.bubble').forEach(b => b.style.backgroundImage = `url(${src})`);
-});
 let cur = null, curEl = null;
 function stop() {
   if (cur) { cur.pause(); cur.currentTime = 0; }
@@ -59,53 +55,90 @@ def _uri(mime: str, data: bytes) -> str:
     return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
 
+def _png_uri(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return _uri("image/png", buf.getvalue())
+
+
 @lru_cache(maxsize=64)  # 렌더는 rerun마다 돌지만 마스크는 (컷, box)당 1회면 된다
-def _bubble_mask(png: bytes, box: tuple[int, ...]) -> tuple[str, tuple[int, ...]] | None:
-    """말풍선의 실제 윤곽 알파 마스크와 실제 말풍선 영역(픽셀 좌표). 실패 시 None.
+def _bubble_mask(png: bytes, box: tuple[int, ...],
+                 above: bytes = b"", below: bytes = b"") -> tuple[str, str, tuple[int, ...]] | None:
+    """말풍선의 실제 윤곽 알파 마스크·배경 crop·실제 영역(컷 픽셀 좌표). 실패 시 None.
 
     Gemini bbox가 글자에만 딱 붙거나 느슨한 경우가 있어, bbox를 45% 패딩한
     범위에서 흰 내부를 플러드필로 찾아 말풍선 윤곽을 잡고 핫스팟 사각형도
     그 실제 범위로 보정한다. 시드는 여러 점의 유니온(글자 획 틈 고립 대비).
-    반환: (마스크 PNG data URI, (x0, y0, x1, y1) 컷 이미지 픽셀 좌표)
+    슬라이서 컷 경계가 풍선을 가로지를 수 있어 위·아래 이웃 컷을 이어붙인
+    캔버스에서 탐색한다 → 반환 rect의 y는 음수/컷 높이 초과가 가능하다.
+    반환: (마스크 PNG data URI, 배경 crop PNG data URI, (x0, y0, x1, y1))
     """
     img = Image.open(io.BytesIO(png)).convert("RGB")
     w, h = img.size
+    parts, top_h = [], 0
+    for raw in (above,):
+        if raw:
+            ai = Image.open(io.BytesIO(raw)).convert("RGB")
+            if ai.width == w:
+                parts.append(ai)
+                top_h = ai.height
+    parts.append(img)
+    if below:
+        bi = Image.open(io.BytesIO(below)).convert("RGB")
+        if bi.width == w:
+            parts.append(bi)
+    if len(parts) == 1:
+        canvas = img
+    else:
+        canvas = Image.new("RGB", (w, sum(p.height for p in parts)))
+        yy = 0
+        for p in parts:
+            canvas.paste(p, (0, yy))
+            yy += p.height
+    H = canvas.height
     y0, x0, y1, x1 = box
-    bx0, by0, bx1, by1 = x0 * w // 1000, y0 * h // 1000, x1 * w // 1000, y1 * h // 1000
+    bx0, by0 = x0 * w // 1000, top_h + y0 * h // 1000
+    bx1, by1 = x1 * w // 1000, top_h + y1 * h // 1000
     if bx1 - bx0 < 8 or by1 - by0 < 8:
         return None
-    pad_x, pad_y = max(40, (bx1 - bx0) * 45 // 100), max(40, (by1 - by0) * 45 // 100)
-    cx0, cy0 = max(0, bx0 - pad_x), max(0, by0 - pad_y)
-    cx1, cy1 = min(w, bx1 + pad_x), min(h, by1 + pad_y)
-    crop = img.crop((cx0, cy0, cx1, cy1))
-    cw, ch = crop.size
-    gray = crop.convert("L")
+    # bbox가 글자에만 딱 붙은 경우 풍선이 패딩보다 클 수 있다 → 경계에 닿으면 넓혀 재시도
+    for mult in (1, 3, 8):
+        pad_x = max(40, (bx1 - bx0) * 45 * mult // 100)
+        pad_y = max(40, (by1 - by0) * 45 * mult // 100)
+        cx0, cy0 = max(0, bx0 - pad_x), max(0, by0 - pad_y)
+        cx1, cy1 = min(w, bx1 + pad_x), min(H, by1 + pad_y)
+        crop = canvas.crop((cx0, cy0, cx1, cy1))
+        cw, ch = crop.size
+        gray = crop.convert("L")
 
-    mx, my = (bx0 + bx1) // 2 - cx0, (by0 + by1) // 2 - cy0
-    qx, qy = max(1, (bx1 - bx0) // 4), max(1, (by1 - by0) // 4)
-    seeds = [(mx, my), (mx, my - qy), (mx, my + qy), (mx - qx, my), (mx + qx, my)]
-    work = crop.copy()
-    filled = False
-    for p in seeds:
-        if gray.getpixel(p) >= 220 and work.getpixel(p) != (255, 0, 255):
-            ImageDraw.floodfill(work, p, (255, 0, 255), thresh=60)
-            filled = True
-    if not filled:
-        return None  # 내부가 흰색이 아닌 말풍선 → 타원 폴백
+        mx, my = (bx0 + bx1) // 2 - cx0, (by0 + by1) // 2 - cy0
+        qx, qy = max(1, (bx1 - bx0) // 4), max(1, (by1 - by0) // 4)
+        seeds = [(mx, my), (mx, my - qy), (mx, my + qy), (mx - qx, my), (mx + qx, my)]
+        work = crop.copy()
+        filled = False
+        for p in seeds:
+            if gray.getpixel(p) >= 220 and work.getpixel(p) != (255, 0, 255):
+                ImageDraw.floodfill(work, p, (255, 0, 255), thresh=60)
+                filled = True
+        if not filled:
+            return None  # 내부가 흰색이 아닌 말풍선 → 타원 폴백
 
-    r, g, b = work.split()  # 마젠타(255,0,255)로 채워진 픽셀만 추출
-    mask = ImageChops.multiply(
-        ImageChops.multiply(r.point(lambda v: 255 if v > 250 else 0),
-                            b.point(lambda v: 255 if v > 250 else 0)),
-        g.point(lambda v: 255 if v < 5 else 0),
-    )
-    mbox = mask.getbbox()
-    if mbox is None:
-        return None
-    # 패딩 여유가 있던 방향의 경계까지 닿음 = 말풍선 밖(흰 배경)으로 샘 → 폴백
-    if ((mbox[0] <= 1 and cx0 > 0) or (mbox[1] <= 1 and cy0 > 0)
-            or (mbox[2] >= cw - 1 and cx1 < w) or (mbox[3] >= ch - 1 and cy1 < h)):
-        return None
+        r, g, b = work.split()  # 마젠타(255,0,255)로 채워진 픽셀만 추출
+        mask = ImageChops.multiply(
+            ImageChops.multiply(r.point(lambda v: 255 if v > 250 else 0),
+                                b.point(lambda v: 255 if v > 250 else 0)),
+            g.point(lambda v: 255 if v < 5 else 0),
+        )
+        mbox = mask.getbbox()
+        if mbox is None:
+            return None
+        # 패딩 여유가 있던 방향의 경계까지 닿음 = 풍선이 더 크거나 밖으로 샘
+        if ((mbox[0] <= 1 and cx0 > 0) or (mbox[1] <= 1 and cy0 > 0)
+                or (mbox[2] >= cw - 1 and cx1 < w) or (mbox[3] >= ch - 1 and cy1 < H)):
+            continue
+        break
+    else:
+        return None  # 최대 패딩에서도 경계에 닿음 = 풍선 없는 흰 배경 → 폴백
     # 글자가 만든 내부 구멍 메우기: 모서리에서 닿지 않는 바깥 영역 = 구멍
     outside = mask.point(lambda v: 0 if v else 255)
     for corner in ((0, 0), (cw - 1, 0), (0, ch - 1), (cw - 1, ch - 1)):
@@ -114,12 +147,10 @@ def _bubble_mask(png: bytes, box: tuple[int, ...]) -> tuple[str, tuple[int, ...]
     mask = ImageChops.lighter(mask, outside)
     mask = mask.filter(ImageFilter.MaxFilter(11)).filter(ImageFilter.GaussianBlur(1.5))
     mbox = mask.getbbox()
-    mask = mask.crop(mbox)
-    out = Image.merge("LA", (Image.new("L", mask.size, 255), mask))
-    buf = io.BytesIO()
-    out.save(buf, "PNG")
-    rect = (cx0 + mbox[0], cy0 + mbox[1], cx0 + mbox[2], cy0 + mbox[3])
-    return _uri("image/png", buf.getvalue()), rect
+    out = Image.merge("LA", (Image.new("L", mask.size, 255), mask)).crop(mbox)
+    bg = crop.crop(mbox)  # 핫스팟이 자기 영역을 배경으로 가지면 스프라이트 좌표 계산이 필요 없다
+    rect = (cx0 + mbox[0], cy0 + mbox[1] - top_h, cx0 + mbox[2], cy0 + mbox[3] - top_h)
+    return _png_uri(out), _png_uri(bg), rect
 
 
 def render(images: list[bytes], episode, cut_audio: dict, line_audio: dict):
@@ -129,7 +160,8 @@ def render(images: list[bytes], episode, cut_audio: dict, line_audio: dict):
 
     for i, png in enumerate(images):
         idx = i + 1
-        w, h = Image.open(io.BytesIO(png)).size
+        im = Image.open(io.BytesIO(png))
+        w, h = im.size
         disp_h = round(h * DISPLAY_W / w)
         total_h += disp_h
         cut = cuts.get(idx)  # Gemini가 컷을 다르게 나눌 수 있음 → 없으면 이미지만
@@ -151,24 +183,24 @@ def render(images: list[bytes], episode, cut_audio: dict, line_audio: dict):
                 aid = f"c{cut.index}"  # 대사별 분할 실패(폴백) 시 컷 오디오로 대체
             else:
                 continue
-            found = _bubble_mask(png, tuple(line.box))
-            if found:  # 핫스팟을 bbox 대신 실제 말풍선 범위로 보정
-                mask, (rx0, ry0, rx1, ry1) = found
+            found = _bubble_mask(png, tuple(line.box),
+                                 images[i - 1] if i > 0 else b"",
+                                 images[i + 1] if i + 1 < len(images) else b"")
+            if found:  # 핫스팟을 bbox 대신 실제 말풍선 범위로 보정 (경계 걸침 = 음수 y 허용)
+                mask, bg, (rx0, ry0, rx1, ry1) = found
                 x0, y0 = rx0 / w * 1000, ry0 / h * 1000
                 x1, y1 = rx1 / w * 1000, ry1 / h * 1000
                 shape = (f"-webkit-mask-image:url('{mask}');-webkit-mask-size:100% 100%;"
                          f"mask-image:url('{mask}');mask-size:100% 100%;")
-            else:
+            else:  # 폴백: bbox 그대로 + 내접 타원
+                bg = _png_uri(im.convert("RGB").crop(
+                    (x0 * w // 1000, y0 * h // 1000, x1 * w // 1000, y1 * h // 1000)))
                 shape = ""
-            bw, bh = x1 - x0, y1 - y0
-            # 확대 시 밑그림과 같은 픽셀이 보이도록 하는 스프라이트 배경 좌표
-            pos_x = x0 / (1000 - bw) * 100 if bw < 1000 else 0
-            pos_y = y0 / (1000 - bh) * 100 if bh < 1000 else 0
             hotspots.append(
                 f'<div class="bubble{"" if found else " ellipse"}" data-audio="{aid}" '
-                f'style="top:{y0 / 10}%;left:{x0 / 10}%;width:{bw / 10}%;height:{bh / 10}%;'
-                f'{shape}background-size:{100000 / bw}% auto;'
-                f'background-position:{pos_x}% {pos_y}%"></div>'
+                f'style="top:{y0 / 10}%;left:{x0 / 10}%;width:{(x1 - x0) / 10}%;'
+                f'height:{(y1 - y0) / 10}%;{shape}'
+                f'background-image:url(\'{bg}\');background-size:100% 100%"></div>'
             )
 
         btn = (f'<button class="play" data-audio="c{cut.index}">▶</button>'

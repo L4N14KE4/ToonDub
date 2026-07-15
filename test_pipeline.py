@@ -5,7 +5,8 @@
 import sys
 
 from config import MAX_CUTS, SAMPLES_DIR
-from gemini_client import build_profiles, cast_voices, extract_episode, synthesize_cut
+from gemini_client import (build_profiles, cast_voices, extract_episode,
+                           synthesize_cut, synthesize_episode)
 from slicer import slice_strip
 
 
@@ -27,6 +28,18 @@ def main():
     for name, voice in casting.items():
         print(f"      캐스팅: {name} → {voice}")
 
+    audio, hit = synthesize_episode(ep, casting, profiles)
+    if audio is not None:
+        for cut in ep.cuts:
+            path = audio.get(cut.index)
+            if path is None:
+                print(f"[3/3] 컷 {cut.index}: (대사 없음)")
+            else:
+                kb = path.stat().st_size // 1024
+                print(f"[3/3] 컷 {cut.index}: {path.name} {kb}KB (통짜{', 캐시' if hit else ''})")
+        return
+
+    print("[3/3] 통짜 분할 실패 → 컷별 폴백")
     for cut in ep.cuts:
         try:
             path, hit = synthesize_cut(cut, casting, profiles)

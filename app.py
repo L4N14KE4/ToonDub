@@ -2,7 +2,24 @@
 import streamlit as st
 
 import config
-from gemini_client import build_profiles, cast_voices, extract_episode, synthesize_cut
+from gemini_client import (build_profiles, cast_voices, extract_episode,
+                           synthesize_cut, synthesize_episode)
+
+
+def dub_all(episode, casting, profiles, api_key, status):
+    """통짜 생성(한 테이크 → 일관성) 우선, 분할 실패 시 컷별 생성 폴백."""
+    status.update(label="에피소드 통짜 더빙 중...")
+    audio, hit = synthesize_episode(episode, casting, profiles, api_key)
+    if audio is not None:
+        return audio, {}, hit
+    errors, audio = {}, {}
+    for i, cut in enumerate(episode.cuts, 1):
+        status.update(label=f"컷 {i}/{len(episode.cuts)} 더빙 중... (통짜 분할 실패 → 컷별 폴백)")
+        try:
+            audio[cut.index], hit = synthesize_cut(cut, casting, profiles, api_key)
+        except Exception as e:  # 컷 단위 격리 — 나머지 컷은 계속 (spec §7)
+            errors[cut.index] = str(e)
+    return audio, errors, hit
 from slicer import slice_strip
 
 st.set_page_config(page_title="ToonDub", page_icon="🎧", layout="wide")
@@ -34,17 +51,9 @@ if files and st.button("▶ 오디오 드라마 만들기", type="primary"):
             hits.append("대본")
         casting = cast_voices(episode.characters)
         profiles = build_profiles(episode.characters)
-        audio, errors, tts_hits = {}, {}, 0
-        for i, cut in enumerate(episode.cuts, 1):
-            status.update(label=f"컷 {i}/{len(episode.cuts)} 더빙 중...")
-            try:
-                path, hit = synthesize_cut(cut, casting, profiles, api_key)
-                audio[cut.index] = path
-                tts_hits += hit
-            except Exception as e:  # 컷 단위 격리 — 나머지 컷은 계속 (spec §7)
-                errors[cut.index] = str(e)
-        if tts_hits:
-            hits.append(f"더빙 {tts_hits}컷")
+        audio, errors, tts_hit = dub_all(episode, casting, profiles, api_key, status)
+        if tts_hit:
+            hits.append("더빙")
         status.update(label="완료", state="complete")
 
     st.session_state.update(
@@ -77,16 +86,10 @@ if "episode" in st.session_state:
                 format_func=lambda v: f"{v} ({config.VOICE_DESC.get(v, '')})",
             ) or casting[ch.name]  # pills는 선택 해제 시 None → 기존 값 유지
 
-    if new_casting != casting:  # 클릭 한 번 → 전 컷 재더빙 (기존 조합은 캐시로 즉시)
+    if new_casting != casting:  # 클릭 한 번 → 재더빙 (기존 조합은 캐시로 즉시)
         with st.status("새 목소리로 재더빙 중...") as status:
-            audio, errors = {}, {}
-            for i, cut in enumerate(episode.cuts, 1):
-                status.update(label=f"컷 {i}/{len(episode.cuts)} 재더빙 중...")
-                try:
-                    p, _ = synthesize_cut(cut, new_casting, s.get("profiles"), s.get("api_key", ""))
-                    audio[cut.index] = p
-                except Exception as e:
-                    errors[cut.index] = str(e)
+            audio, errors, _ = dub_all(episode, new_casting, s.get("profiles"),
+                                       s.get("api_key", ""), status)
         s["casting"], s["audio"], s["errors"] = new_casting, audio, errors
         st.rerun()
 

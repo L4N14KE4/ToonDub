@@ -1,4 +1,5 @@
 """Gemini 호출: 대본 추출(STEP 1), 캐스팅(STEP 2), TTS(STEP 3) + 디스크 캐시."""
+import array
 import hashlib
 import time
 import wave
@@ -121,21 +122,7 @@ def synthesize_cut(cut: Cut, casting: dict[str, str],
         return path, True
 
     client = get_client(api_key)
-    multi = types.SpeechConfig(
-        multi_speaker_voice_config=types.MultiSpeakerVoiceConfig(
-            speaker_voice_configs=[
-                types.SpeakerVoiceConfig(
-                    speaker=name,
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                            voice_name=casting[name]
-                        )
-                    ),
-                )
-                for name in speakers
-            ]
-        )
-    )
+    multi = _multi_speech_config(speakers, casting)
     try:
         pcm = _generate_audio(client, prompt, multi)
     except Exception as e:
@@ -155,6 +142,138 @@ def synthesize_cut(cut: Cut, casting: dict[str, str],
     CACHE_DIR.mkdir(exist_ok=True)
     pcm_to_wav(pcm, str(path))
     return path, False
+
+
+def synthesize_episode(episode: Episode, casting: dict[str, str],
+                       profiles: dict[str, str] | None = None,
+                       api_key: str = "") -> tuple[dict[int, Path] | None, bool]:
+    """에피소드 전체를 1회 TTS 호출로 뽑고 장면 간 침묵에서 컷별로 분할.
+
+    한 테이크 안에서 화자 목소리가 유지되므로 컷별 독립 호출보다 일관성이 좋다.
+    분할 실패/API 오류 시 (None, False) 반환 → 호출부가 컷별 생성으로 폴백.
+    반환: ({cut.index: wav_path}, 캐시 히트 여부)
+    """
+    dialogue_cuts = [
+        c for c in episode.cuts
+        if any(l.kind == "dialogue" and l.speaker in casting for l in c.lines)
+    ]
+    if not dialogue_cuts:
+        return {}, False
+    speakers = list(casting)[:MAX_SPEAKERS]
+
+    profile = "; ".join(f"{s}: {profiles[s]}" for s in speakers
+                        if profiles and s in profiles)
+    blocks = []
+    for c in dialogue_cuts:
+        lines = "\n".join(f"{l.speaker}: ({l.emotion}) {l.text}"
+                          for l in c.lines
+                          if l.kind == "dialogue" and l.speaker in speakers)
+        blocks.append(f"[장면 — {c.scene}]\n{lines}")
+    prompt = (
+        f"연기 지시: {TTS_STYLE}\n"
+        + (f"화자 고정 프로필(모든 대사에서 이 톤 유지): {profile}\n" if profile else "")
+        + "다음 웹툰 에피소드 전체를 한 번에 이어서 연기해 주세요. 괄호는 감정 지시입니다. "
+          "'(3초간 완전한 침묵)' 표시에서는 반드시 3초 동안 아무 소리도 내지 마세요.\n\n"
+        + "\n\n(3초간 완전한 침묵)\n\n".join(blocks)
+    )
+
+    key = cache_key(TTS_MODEL, prompt, *(f"{s}={casting[s]}" for s in speakers))
+    paths = {c.index: CACHE_DIR / f"{key}_c{c.index}.wav" for c in dialogue_cuts}
+    if all(p.exists() for p in paths.values()):
+        return paths, True
+    fail_marker = CACHE_DIR / f"{key}.fail"
+    if fail_marker.exists():  # 이 조합은 분할 실패 이력 → 매번 재시도하지 않고 즉시 폴백
+        return None, False
+
+    client = get_client(api_key)
+    try:
+        try:
+            pcm = _generate_audio(client, prompt, _multi_speech_config(speakers, casting))
+        except Exception as e:
+            if "429" not in str(e) and "RESOURCE_EXHAUSTED" not in str(e):
+                raise
+            time.sleep(5)
+            pcm = _generate_audio(client, prompt, _multi_speech_config(speakers, casting))
+    except Exception:
+        return None, False  # 폴백은 호출부에서
+
+    weights = [
+        sum(len(l.text) for l in c.lines
+            if l.kind == "dialogue" and l.speaker in speakers)
+        for c in dialogue_cuts
+    ]
+    segments = _split_pcm_at_silence(pcm, weights)
+    CACHE_DIR.mkdir(exist_ok=True)
+    if segments is None:
+        (CACHE_DIR / f"{key}.pcm").write_bytes(pcm)  # 분할 실패 원인 분석용 덤프
+        fail_marker.touch()
+        return None, False
+    for c, seg in zip(dialogue_cuts, segments):
+        pcm_to_wav(seg, str(paths[c.index]))
+    return paths, False
+
+
+def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
+                          thresh: int = 500, min_silence: float = 0.5) -> list[bytes] | None:
+    """장면별 대사 글자 수 비례 예상 위치에 가장 가까운 무음에서 분할.
+
+    모델이 지시한 3초 침묵을 그대로 지키지 않아(실측 최장 ~1초) 무음 길이만으로는
+    장면 경계와 문장 사이 쉼을 구분할 수 없다 → 대본 길이를 위치 사전정보로 쓴다.
+    """
+    samples = array.array("h", pcm)
+    if len(weights) == 1:
+        return [pcm]
+    min_run = int(min_silence * rate)
+    runs, start = [], None
+    for i, s in enumerate(samples):
+        if -thresh < s < thresh:
+            start = i if start is None else start
+        else:
+            if start is not None and i - start >= min_run:
+                runs.append((start, i))
+            start = None
+    mids = [(a + b) // 2 for a, b in runs]
+
+    total, total_w, acc = len(samples), sum(weights), 0
+    bounds = [0]
+    for w in weights[:-1]:
+        acc += w
+        expected = total * acc // total_w
+        cands = [m for m in mids if m > bounds[-1] + rate // 2]
+        if not cands:
+            return None
+        pick = min(cands, key=lambda m: abs(m - expected))
+        if abs(pick - expected) > max(2 * rate, int(total * 0.2)):
+            return None  # 예상 위치 근처에 무음이 없음 — 오분할보다 폴백이 낫다
+        bounds.append(pick)
+    bounds.append(total)
+    pad = int(0.2 * rate)
+    out = []
+    for a, b in zip(bounds, bounds[1:]):
+        seg = samples[a:b]
+        first = next((i for i, s in enumerate(seg) if not -thresh < s < thresh), 0)
+        last = next((len(seg) - i for i, s in enumerate(reversed(seg))
+                     if not -thresh < s < thresh), len(seg))
+        out.append(seg[max(0, first - pad):min(len(seg), last + pad)].tobytes())
+    return out
+
+
+def _multi_speech_config(speakers: list[str], casting: dict[str, str]) -> types.SpeechConfig:
+    return types.SpeechConfig(
+        multi_speaker_voice_config=types.MultiSpeakerVoiceConfig(
+            speaker_voice_configs=[
+                types.SpeakerVoiceConfig(
+                    speaker=name,
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                            voice_name=casting[name]
+                        )
+                    ),
+                )
+                for name in speakers
+            ]
+        )
+    )
 
 
 def _generate_audio(client: genai.Client, prompt: str, speech_config) -> bytes:

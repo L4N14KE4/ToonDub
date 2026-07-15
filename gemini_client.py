@@ -230,12 +230,18 @@ def synthesize_episode(episode: Episode, casting: dict[str, str],
     return cut_paths, line_paths, False
 
 
+MIN_MARKER = 1.5  # 마커 침묵 판별 최소 길이(초) — 실측: 마커 2.2~4.4s, 자연 쉼 ≤1.0s
+                  # ponytail: 오분할이 재발하면 이 임계부터 조정
+
+
 def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
                           thresh: int = 500, min_silence: float = 0.5) -> list[bytes] | None:
-    """장면별 대사 글자 수 비례 예상 위치에 가장 가까운 무음에서 분할.
+    """대사 사이에 지시한 마커 침묵을 '길이'로 판별해 그 지점에서 분할.
 
-    모델이 지시한 3초 침묵을 그대로 지키지 않아(실측 최장 ~1초) 무음 길이만으로는
-    장면 경계와 문장 사이 쉼을 구분할 수 없다 → 대본 길이를 위치 사전정보로 쓴다.
+    글자 수 비례 예상 위치로 무음을 고르면 발화 속도가 추정과 어긋날 때 마커를
+    통째로 건너뛰어 이후 대사가 전부 한 칸씩 밀린다 → 마커(≥MIN_MARKER)를 먼저
+    확정하고, 모델이 마커를 생략해 블록이 모자랄 때만 글자 수 가중 DP로
+    어떤 이웃 대사들이 한 블록(같은 오디오)을 공유할지 정한다.
     """
     samples = array.array("h", pcm)
     if len(weights) == 1:
@@ -249,36 +255,75 @@ def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
             if start is not None and i - start >= min_run:
                 runs.append((start, i))
             start = None
-    mids = [(a + b) // 2 for a, b in runs]
 
-    total, total_w, acc = len(samples), sum(weights), 0
-    bounds, missed = [0], 0
-    for w in weights[:-1]:
-        acc += w
-        expected = total * acc // total_w
-        cands = [m for m in mids if m > bounds[-1] + rate // 2]
-        pick = min(cands, key=lambda m: abs(m - expected)) if cands else None
-        if pick is None or abs(pick - expected) > max(2 * rate, int(total * 0.2)):
-            # 짧은 대사는 모델이 마커 침묵을 건너뛰기도 한다 → 그 경계만 이웃과 병합
-            missed += 1
-            bounds.append(bounds[-1])
-        else:
-            bounds.append(pick)
-    if missed * 3 > len(weights):
-        return None  # 경계 다수 소실 = 정렬 자체가 어긋남 — 오분할보다 폴백이 낫다
-    bounds.append(total)
+    need = len(weights) - 1
+    markers = [r for r in runs if r[1] - r[0] >= int(MIN_MARKER * rate)]
+    if not markers:
+        return None  # 마커 전무 — 오분할보다 컷별 폴백이 낫다
+    if len(markers) > need:  # 돌발 긴 쉼으로 과잉 검출 → 긴 순서로 need개만
+        markers = sorted(sorted(markers, key=lambda r: r[0] - r[1])[:need])
+
+    total = len(samples)
+    bounds = [0] + [(a + b) // 2 for a, b in markers] + [total]  # 블록 M+1개
+    if len(markers) == need:
+        groups = list(range(len(weights)))  # 정상: i번째 대사 = i번째 블록
+    else:
+        speech = []  # 블록별 발화 길이 (양끝에 걸친 마커 절반은 제외)
+        for i in range(len(bounds) - 1):
+            s = bounds[i + 1] - bounds[i]
+            if i > 0:
+                a, b = markers[i - 1]
+                s -= (b - a) // 2
+            if i < len(markers):
+                a, b = markers[i]
+                s -= (b - a) // 2
+            speech.append(max(s, 1))
+        groups = _match_lines_to_blocks(weights, speech)
+        if groups is None:
+            return None
+
     pad = int(0.2 * rate)
-    out = []
+    segs = []
     for a, b in zip(bounds, bounds[1:]):
         seg = samples[a:b]
         first = next((i for i, s in enumerate(seg) if not -thresh < s < thresh), 0)
         last = next((len(seg) - i for i, s in enumerate(reversed(seg))
                      if not -thresh < s < thresh), len(seg))
-        out.append(seg[max(0, first - pad):min(len(seg), last + pad)].tobytes())
-    for i in range(len(out) - 2, -1, -1):
-        if not out[i]:  # 병합된 경계의 빈 구간 → 다음 세그먼트를 공유 (두 대사가 같은 오디오)
-            out[i] = out[i + 1]
-    return out
+        segs.append(seg[max(0, first - pad):min(len(seg), last + pad)].tobytes())
+    # 같은 블록을 공유하는 대사들은 같은 bytes 객체를 참조한다 (컷 결합 시 is로 중복 제거)
+    return [segs[g] for g in groups]
+
+
+def _match_lines_to_blocks(weights: list[int], speech: list[int]) -> list[int] | None:
+    """N개 대사를 M+1(<N)개 발화 블록에 순서대로 배정 — 연속 그룹 분할 DP.
+
+    비용 = Σ|그룹 글자 수 비중 × 전체 발화 길이 − 블록 발화 길이|.
+    반환: 대사 인덱스 → 블록 인덱스. 크게 어긋나면 None(폴백).
+    """
+    n, m = len(weights), len(speech)
+    total_s = sum(speech)
+    exp = [w / sum(weights) * total_s for w in weights]  # 대사별 기대 발화 길이
+    INF = float("inf")
+    cost = [[INF] * (m + 1) for _ in range(n + 1)]  # cost[j][b]: 앞 j개 대사를 b개 블록에
+    back = [[0] * (m + 1) for _ in range(n + 1)]
+    cost[0][0] = 0.0
+    for b in range(1, m + 1):
+        for j in range(b, n - (m - b) + 1):
+            for k in range(b - 1, j):
+                if cost[k][b - 1] == INF:
+                    continue
+                c = cost[k][b - 1] + abs(sum(exp[k:j]) - speech[b - 1])
+                if c < cost[j][b]:
+                    cost[j][b], back[j][b] = c, k
+    if cost[n][m] > total_s * 0.5:  # 절반 이상 어긋난 배정 = 정렬 실패로 간주
+        return None
+    groups, j = [0] * n, n
+    for b in range(m, 0, -1):
+        k = back[j][b]
+        for i in range(k, j):
+            groups[i] = b - 1
+        j = k
+    return groups
 
 
 def _multi_speech_config(speakers: list[str], casting: dict[str, str]) -> types.SpeechConfig:

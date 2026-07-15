@@ -59,9 +59,35 @@ if "episode" in st.session_state:
 
     st.header(episode.title)
     cols = st.columns(max(len(casting), 1))
+    new_casting = dict(casting)
     for col, ch in zip(cols, episode.characters):
-        voice = casting.get(ch.name, "-")
-        col.info(f"**{ch.name}** → {voice}\n\n{ch.personality}")
+        if ch.name not in casting:
+            continue
+        pool = {"male": config.MALE_VOICES, "female": config.FEMALE_VOICES}.get(
+            ch.gender, config.MALE_VOICES + config.FEMALE_VOICES
+        )
+        with col:
+            st.markdown(f"**{ch.name}** — {ch.personality}")
+            new_casting[ch.name] = st.pills(
+                "목소리",
+                list(dict.fromkeys(pool + [casting[ch.name]])),
+                default=casting[ch.name],
+                key=f"voice_{ch.name}",
+                format_func=lambda v: f"{v} ({config.VOICE_DESC.get(v, '')})",
+            ) or casting[ch.name]  # pills는 선택 해제 시 None → 기존 값 유지
+
+    if new_casting != casting:  # 클릭 한 번 → 전 컷 재더빙 (기존 조합은 캐시로 즉시)
+        with st.status("새 목소리로 재더빙 중...") as status:
+            audio, errors = {}, {}
+            for i, cut in enumerate(episode.cuts, 1):
+                status.update(label=f"컷 {i}/{len(episode.cuts)} 재더빙 중...")
+                try:
+                    p, _ = synthesize_cut(cut, new_casting, s.get("api_key", ""))
+                    audio[cut.index] = p
+                except Exception as e:
+                    errors[cut.index] = str(e)
+        s["casting"], s["audio"], s["errors"] = new_casting, audio, errors
+        st.rerun()
 
     for cut in episode.cuts:
         st.divider()

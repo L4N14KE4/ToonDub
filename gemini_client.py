@@ -8,7 +8,7 @@ from google import genai
 from google.genai import types
 
 from config import (ANALYSIS_MODEL, API_KEY, CACHE_DIR, FEMALE_VOICES,
-                    MALE_VOICES, MAX_SPEAKERS, TTS_MODEL)
+                    MALE_VOICES, MAX_SPEAKERS, TTS_MODEL, TTS_STYLE)
 from models import Character, Cut, Episode
 
 EXTRACT_PROMPT = """당신은 웹툰을 오디오 드라마로 각색하는 전문 각색가입니다.
@@ -98,7 +98,9 @@ def synthesize_cut(cut: Cut, casting: dict[str, str], api_key: str = "") -> tupl
         f"{l.speaker}는 '{l.emotion}' 감정으로 연기"
         for l in cut.lines if l.kind == "dialogue" and l.speaker in speakers
     )
-    prompt = f"다음 웹툰 장면의 대화를 자연스러운 한국어 연기로 읽어주세요. {style}.\n\n{script}"
+    # TTS 모델은 system_instruction 미지원(400) → 전역 톤 지시를 프롬프트 선두에 넣는다
+    prompt = (f"연기 지시: {TTS_STYLE}\n"
+              f"다음 웹툰 장면의 대화를 자연스러운 한국어 연기로 읽어주세요. {style}.\n\n{script}")
 
     path = CACHE_DIR / f"{cache_key(TTS_MODEL, prompt, *(f'{s}={casting[s]}' for s in speakers))}.wav"
     if path.exists():

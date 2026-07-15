@@ -23,6 +23,8 @@ EXTRACT_PROMPT = """당신은 웹툰을 오디오 드라마로 각색하는 전�
 5. 대사 없는 장면 묘사는 kind="narration", speaker="내레이터"로 1문장 이내 작성한다.
 6. 효과음 텍스트(쿵, 두근 등)는 kind="sfx"로 분류한다.
 7. 주요 등장인물은 최대 2명까지만 characters에 등록한다.
+8. kind="dialogue"인 대사는 말풍선의 경계 상자를 box=[ymin, xmin, ymax, xmax]로 적는다.
+   좌표는 그 대사가 속한 컷 이미지 기준 0~1000 정규화 값. 말풍선이 안 보이면 box=null.
 """
 
 _client: genai.Client | None = None
@@ -146,71 +148,86 @@ def synthesize_cut(cut: Cut, casting: dict[str, str],
 
 def synthesize_episode(episode: Episode, casting: dict[str, str],
                        profiles: dict[str, str] | None = None,
-                       api_key: str = "") -> tuple[dict[int, Path] | None, bool]:
-    """에피소드 전체를 1회 TTS 호출로 뽑고 장면 간 침묵에서 컷별로 분할.
+                       api_key: str = "") -> tuple[dict[int, Path] | None,
+                                                   dict[tuple[int, int], Path], bool]:
+    """에피소드 전체를 1회 TTS 호출로 뽑고 대사 사이 침묵에서 대사별로 분할.
 
     한 테이크 안에서 화자 목소리가 유지되므로 컷별 독립 호출보다 일관성이 좋다.
-    분할 실패/API 오류 시 (None, False) 반환 → 호출부가 컷별 생성으로 폴백.
-    반환: ({cut.index: wav_path}, 캐시 히트 여부)
+    컷 오디오는 그 컷 대사 세그먼트들을 이어붙여 만든다 (마커 침묵은 분할 시 제거됨).
+    분할 실패/API 오류 시 (None, {}, False) 반환 → 호출부가 컷별 생성으로 폴백.
+    반환: ({cut.index: wav_path}, {(cut.index, 라인 인덱스): wav_path}, 캐시 히트 여부)
     """
-    dialogue_cuts = [
-        c for c in episode.cuts
-        if any(l.kind == "dialogue" and l.speaker in casting for l in c.lines)
-    ]
-    if not dialogue_cuts:
-        return {}, False
     speakers = list(casting)[:MAX_SPEAKERS]
+    # (컷, cut.lines 안의 원본 인덱스, 라인) — 말풍선 클릭 재생이 이 인덱스로 오디오를 찾는다
+    entries = [
+        (c, j, l)
+        for c in episode.cuts
+        for j, l in enumerate(c.lines)
+        if l.kind == "dialogue" and l.speaker in speakers
+    ]
+    if not entries:
+        return {}, {}, False
 
     profile = "; ".join(f"{s}: {profiles[s]}" for s in speakers
                         if profiles and s in profiles)
-    blocks = []
-    for c in dialogue_cuts:
-        lines = "\n".join(f"{l.speaker}: ({l.emotion}) {l.text}"
-                          for l in c.lines
-                          if l.kind == "dialogue" and l.speaker in speakers)
-        blocks.append(f"[장면 — {c.scene}]\n{lines}")
+    parts, prev_cut = [], None
+    for c, j, l in entries:
+        text = f"{l.speaker}: ({l.emotion}) {l.text}"
+        if c is not prev_cut:
+            text = f"[장면 — {c.scene}]\n{text}"
+            prev_cut = c
+        parts.append(text)
     prompt = (
         f"연기 지시: {TTS_STYLE}\n"
         + (f"화자 고정 프로필(모든 대사에서 이 톤 유지): {profile}\n" if profile else "")
         + "다음 웹툰 에피소드 전체를 한 번에 이어서 연기해 주세요. 괄호는 감정 지시입니다. "
           "'(3초간 완전한 침묵)' 표시에서는 반드시 3초 동안 아무 소리도 내지 마세요.\n\n"
-        + "\n\n(3초간 완전한 침묵)\n\n".join(blocks)
+        + "\n\n(3초간 완전한 침묵)\n\n".join(parts)
     )
 
     key = cache_key(TTS_MODEL, prompt, *(f"{s}={casting[s]}" for s in speakers))
-    paths = {c.index: CACHE_DIR / f"{key}_c{c.index}.wav" for c in dialogue_cuts}
-    if all(p.exists() for p in paths.values()):
-        return paths, True
+    cut_paths = {c.index: CACHE_DIR / f"{key}_c{c.index}.wav" for c, _, _ in entries}
+    line_paths = {(c.index, j): CACHE_DIR / f"{key}_c{c.index}_l{j}.wav"
+                  for c, j, _ in entries}
+    if all(p.exists() for p in [*cut_paths.values(), *line_paths.values()]):
+        return cut_paths, line_paths, True
     fail_marker = CACHE_DIR / f"{key}.fail"
     if fail_marker.exists():  # 이 조합은 분할 실패 이력 → 매번 재시도하지 않고 즉시 폴백
-        return None, False
+        return None, {}, False
 
-    client = get_client(api_key)
-    try:
+    pcm_path = CACHE_DIR / f"{key}.pcm"
+    if pcm_path.exists():  # 통짜 원본 PCM 캐시 — 분할 로직만 바뀌면 API 재호출 없이 재분할
+        pcm = pcm_path.read_bytes()
+    else:
+        client = get_client(api_key)
         try:
-            pcm = _generate_audio(client, prompt, _multi_speech_config(speakers, casting))
-        except Exception as e:
-            if "429" not in str(e) and "RESOURCE_EXHAUSTED" not in str(e):
-                raise
-            time.sleep(5)
-            pcm = _generate_audio(client, prompt, _multi_speech_config(speakers, casting))
-    except Exception:
-        return None, False  # 폴백은 호출부에서
+            try:
+                pcm = _generate_audio(client, prompt, _multi_speech_config(speakers, casting))
+            except Exception as e:
+                if "429" not in str(e) and "RESOURCE_EXHAUSTED" not in str(e):
+                    raise
+                time.sleep(5)
+                pcm = _generate_audio(client, prompt, _multi_speech_config(speakers, casting))
+        except Exception:
+            return None, {}, False  # 폴백은 호출부에서
+        CACHE_DIR.mkdir(exist_ok=True)
+        pcm_path.write_bytes(pcm)
 
-    weights = [
-        sum(len(l.text) for l in c.lines
-            if l.kind == "dialogue" and l.speaker in speakers)
-        for c in dialogue_cuts
-    ]
+    weights = [len(l.text) for _, _, l in entries]
     segments = _split_pcm_at_silence(pcm, weights)
     CACHE_DIR.mkdir(exist_ok=True)
     if segments is None:
-        (CACHE_DIR / f"{key}.pcm").write_bytes(pcm)  # 분할 실패 원인 분석용 덤프
         fail_marker.touch()
-        return None, False
-    for c, seg in zip(dialogue_cuts, segments):
-        pcm_to_wav(seg, str(paths[c.index]))
-    return paths, False
+        return None, {}, False
+    per_cut: dict[int, list[bytes]] = {}
+    for (c, j, _), seg in zip(entries, segments):
+        pcm_to_wav(seg, str(line_paths[(c.index, j)]))
+        segs = per_cut.setdefault(c.index, [])
+        if not segs or segs[-1] is not seg:  # 병합(공유) 세그먼트는 컷 오디오에 1번만
+            segs.append(seg)
+    for idx, segs in per_cut.items():
+        pcm_to_wav(b"".join(segs), str(cut_paths[idx]))
+    return cut_paths, line_paths, False
 
 
 def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
@@ -235,17 +252,20 @@ def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
     mids = [(a + b) // 2 for a, b in runs]
 
     total, total_w, acc = len(samples), sum(weights), 0
-    bounds = [0]
+    bounds, missed = [0], 0
     for w in weights[:-1]:
         acc += w
         expected = total * acc // total_w
         cands = [m for m in mids if m > bounds[-1] + rate // 2]
-        if not cands:
-            return None
-        pick = min(cands, key=lambda m: abs(m - expected))
-        if abs(pick - expected) > max(2 * rate, int(total * 0.2)):
-            return None  # 예상 위치 근처에 무음이 없음 — 오분할보다 폴백이 낫다
-        bounds.append(pick)
+        pick = min(cands, key=lambda m: abs(m - expected)) if cands else None
+        if pick is None or abs(pick - expected) > max(2 * rate, int(total * 0.2)):
+            # 짧은 대사는 모델이 마커 침묵을 건너뛰기도 한다 → 그 경계만 이웃과 병합
+            missed += 1
+            bounds.append(bounds[-1])
+        else:
+            bounds.append(pick)
+    if missed * 3 > len(weights):
+        return None  # 경계 다수 소실 = 정렬 자체가 어긋남 — 오분할보다 폴백이 낫다
     bounds.append(total)
     pad = int(0.2 * rate)
     out = []
@@ -255,6 +275,9 @@ def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
         last = next((len(seg) - i for i, s in enumerate(reversed(seg))
                      if not -thresh < s < thresh), len(seg))
         out.append(seg[max(0, first - pad):min(len(seg), last + pad)].tobytes())
+    for i in range(len(out) - 2, -1, -1):
+        if not out[i]:  # 병합된 경계의 빈 구간 → 다음 세그먼트를 공유 (두 대사가 같은 오디오)
+            out[i] = out[i + 1]
     return out
 
 

@@ -8,6 +8,7 @@ class Line(BaseModel):
     text: str             # 대사 원문 (말풍선 텍스트)
     emotion: str          # 예: "화남", "설렘", "덤덤함" — TTS 연기 지시에 사용
     kind: Literal["dialogue", "narration", "sfx"]
+    box: list[int] | None = None  # 말풍선 [ymin, xmin, ymax, xmax], 해당 컷 이미지 기준 0~1000 정규화
 
 
 class Cut(BaseModel):

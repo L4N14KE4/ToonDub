@@ -28,7 +28,7 @@ def main():
     for name, voice in casting.items():
         print(f"      캐스팅: {name} → {voice}")
 
-    audio, hit = synthesize_episode(ep, casting, profiles)
+    audio, line_audio, hit = synthesize_episode(ep, casting, profiles)
     if audio is not None:
         for cut in ep.cuts:
             path = audio.get(cut.index)
@@ -36,7 +36,9 @@ def main():
                 print(f"[3/3] 컷 {cut.index}: (대사 없음)")
             else:
                 kb = path.stat().st_size // 1024
-                print(f"[3/3] 컷 {cut.index}: {path.name} {kb}KB (통짜{', 캐시' if hit else ''})")
+                n = sum(1 for ci, _ in line_audio if ci == cut.index)
+                print(f"[3/3] 컷 {cut.index}: {path.name} {kb}KB, 대사 {n}개"
+                      f" (통짜{', 캐시' if hit else ''})")
         return
 
     print("[3/3] 통짜 분할 실패 → 컷별 폴백")

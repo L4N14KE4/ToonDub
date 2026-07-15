@@ -2,9 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## State: pre-implementation
+## State: implemented
 
-No application code exists yet. The repo currently holds only `toondub-spec.md` and an unrelated `package.json`.
+P0 pipeline and viewer are built and demo-ready. `cache/` ships pre-baked API responses for `samples/sample.jpg` so that demo runs offline.
 
 ## The spec is the work order; the code has since evolved
 
@@ -14,6 +14,8 @@ No application code exists yet. The repo currently holds only `toondub-spec.md` 
 - TTS is single-take: the whole episode is recorded in ONE call (voice consistency), then split at silences nearest to script-length-weighted positions (`synthesize_episode`). Per-cut calls (`synthesize_cut`, spec §6-3) are the automatic fallback, not the primary path.
 - Input can be a full vertical strip; `slicer.py` auto-cuts it (not in spec).
 - TTS models reject `system_instruction` (400) — global style directives go at the top of the prompt (`config.TTS_STYLE`).
+- The single take is split per LINE (silence markers between every line, char-count-weighted); cut audio is the concatenation of its line segments, and the raw take PCM is cached so split-logic changes never re-call the API.
+- The viewer is one HTML component (`viewer.py`), not `st.image`/`st.audio` rows (spec §7): the full strip is stacked cut images with a ▶ per cut; extraction emits per-bubble `box` coords (0–1000, cut-relative) so clicking a bubble zooms it slightly and plays that line.
 
 Load-bearing points that govern every task:
 

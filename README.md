@@ -49,12 +49,15 @@ UI 없이 전 과정을 CLI로 검증하려면 (`samples/` 이미지 사용):
         ▼
 [STEP 3: 통짜 더빙]  gemini-3.1-flash-tts-preview
   에피소드 전체를 1회 호출로 녹음 (한 테이크 → 목소리 일관성)
-  → 대사 글자 수 비례 예상 위치의 무음에서 컷별 분할
+  → 대사 글자 수 비례 예상 위치의 무음에서 대사별 분할
+    (컷 오디오는 그 컷 대사들을 이어붙임, 원본 PCM도 캐시)
   → 분할 실패 시 컷마다 1회 호출로 자동 폴백
         │
         ▼
-[STEP 4: 뷰어]  Streamlit
-  컷 이미지 + 대본 + 오디오 플레이어
+[STEP 4: 뷰어]  viewer.py (Streamlit HTML 컴포넌트)
+  컷 이미지를 이어붙인 통짜 이미지 + 컷별 ▶ 버튼
+  말풍선 클릭 → 살짝 확대(bubble zoom) + 그 대사 재생
+  (말풍선 좌표는 STEP 1이 컷 기준 0~1000으로 추출한 box)
 ```
 
 모든 API 응답은 입력 해시로 `cache/`에 캐싱됩니다. 같은 입력을 재실행하면 API 호출 없이 즉시 결과가 나옵니다.
@@ -67,6 +70,7 @@ UI 없이 전 과정을 CLI로 검증하려면 (`samples/` 이미지 사용):
 | `config.py` | 모델 ID, 목소리 프리셋, 경로 상수 |
 | `models.py` | Pydantic 스키마 (Episode/Cut/Line/Character) |
 | `gemini_client.py` | 대본 추출, TTS 더빙, 캐시 |
+| `viewer.py` | 통짜 이미지 뷰어 (컷별 ▶, 말풍선 클릭 재생) |
 | `slicer.py` | 세로 스크롤 원본 자동 컷 분할 |
 | `test_pipeline.py` | CLI 전 과정 검증 + 사전 캐시 생성 |
 

@@ -230,7 +230,8 @@ def synthesize_episode(episode: Episode, casting: dict[str, str],
     return cut_paths, line_paths, False
 
 
-MIN_MARKER = 1.5  # 마커 침묵 판별 최소 길이(초) — 실측: 마커 2.2~4.4s, 자연 쉼 ≤1.0s
+MIN_MARKER = 0.8  # 마커 침묵 판별 최소 길이(초) — 실측: 마커 1.0~4.4s(모델이 3초 지시를
+                  # 1초까지 줄이기도 함), 자연 쉼 ≤0.5s. 과잉 검출은 긴 순서 선별로 방어.
                   # ponytail: 오분할이 재발하면 이 임계부터 조정
 
 

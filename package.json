@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "@astryxdesign/core": "^0.1.5",
+    "@astryxdesign/theme-neutral": "^0.1.5"
+  },
+  "devDependencies": {
+    "@astryxdesign/cli": "^0.1.5"
+  }
+}

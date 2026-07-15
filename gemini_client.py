@@ -14,20 +14,7 @@ from config import (ANALYSIS_MODEL, API_KEY, CACHE_DIR, DEFAULT_PROFILE,
 from models import Character, Cut, Episode
 
 
-def _voice_menu(gender: str) -> str:
-    """추출 프롬프트에 넣을 성별별 보이스 목록 (풀 + 프리셋 보이스, 설명 포함).
-
-    교차 성별 보이스(유아남 프리셋의 Leda 등)는 제외 — 모델이 일반 남성 인물에게
-    여성 베이스 보이스를 고르는 것을 막는다. 유아 캐스팅은 프리셋 폴백이 처리.
-    """
-    pool = {"male": MALE_VOICES, "female": FEMALE_VOICES}[gender]
-    other = {"male": FEMALE_VOICES, "female": MALE_VOICES}[gender]
-    presets = [v for (_, g), (v, _) in VOICE_PRESETS.items() if g == gender]
-    return ", ".join(f"{v}({VOICE_DESC[v]})"
-                     for v in dict.fromkeys(pool + presets) if v not in other)
-
-
-EXTRACT_PROMPT = f"""당신은 웹툰을 오디오 드라마로 각색하는 전문 각색가입니다.
+EXTRACT_PROMPT = """당신은 웹툰을 오디오 드라마로 각색하는 전문 각색가입니다.
 첨부된 웹툰 컷 이미지들을 순서대로 분석해 오디오 드라마 대본을 추출하세요.
 
 규칙:
@@ -44,13 +31,7 @@ EXTRACT_PROMPT = f"""당신은 웹툰을 오디오 드라마로 각색하는 전
    age_group은 청년|중년|노년|학생|초등학생|유아 중 하나,
    voice_style은 성우에게 줄 연기 지시 한 줄 — 톤·피치·말투·속도를 구체적으로
    (예: "낮고 나른한 톤, 말끝을 흐리는 심드렁한 말투").
-10. voice에는 인물 성별의 아래 보이스 중 voice_style과 가장 어울리는 것 하나를 적는다
-   (예: 차분한 인물이면 격정적 보이스 대신 차분한 보이스를 고른다).
-   기본값은 남성 Charon, 여성 Leda — 목소리 인상이 기본값과 뚜렷하게 다를 때만
-   (노인, 어린이, 유난히 격정적이거나 명랑한 인물 등) 다른 보이스를 고른다.
-   남성: {_voice_menu("male")}
-   여성: {_voice_menu("female")}
-11. cuts 배열은 첨부 이미지와 반드시 1:1 대응한다 — i번째 이미지가 index=i인 컷 하나가 된다.
+10. cuts 배열은 첨부 이미지와 반드시 1:1 대응한다 — i번째 이미지가 index=i인 컷 하나가 된다.
    한 이미지를 여러 컷으로 나누거나 여러 이미지를 한 컷으로 합치지 않는다.
    (말풍선 box 좌표가 해당 순번 이미지에 그려지므로 어긋나면 안 된다.)
 """
@@ -102,16 +83,19 @@ def extract_episode(images: list[bytes], api_key: str = "") -> tuple[Episode, bo
     return ep, False
 
 
+# 이 연령대만 프리셋 보이스로 자동 캐스팅. 청년·학생·미상은 풀 기본값(남 Charon, 여 Leda).
+# ponytail: 모델 보이스 추천은 실행마다 흔들려서 제거 — 톤 뉘앙스는 voice_style이 프롬프트로 반영
+DISTINCT_AGES = {"중년", "노년", "초등학생", "유아"}
+
+
 def cast_voices(characters: list[Character]) -> dict[str, str]:
-    """모델 추천 보이스 → 연령대 프리셋 보이스 → 성별 풀 순으로 배정."""
+    """뚜렷한 연령대만 프리셋 보이스, 그 외는 성별 풀 기본값 순서대로."""
     male, female = MALE_VOICES.copy(), FEMALE_VOICES.copy()
     casting = {}
     for c in characters[:MAX_SPEAKERS]:
-        hint = getattr(c, "voice", "")
-        preset = VOICE_PRESETS.get((getattr(c, "age_group", None), c.gender))
-        if hint in VOICE_DESC and hint not in casting.values():
-            casting[c.name] = hint
-        elif preset and preset[0] not in casting.values():
+        age = getattr(c, "age_group", None)
+        preset = VOICE_PRESETS.get((age, c.gender))
+        if age in DISTINCT_AGES and preset and preset[0] not in casting.values():
             casting[c.name] = preset[0]
         else:
             pool = {"male": male, "female": female}.get(c.gender)

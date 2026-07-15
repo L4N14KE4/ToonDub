@@ -23,7 +23,6 @@ class Character(BaseModel):
     personality: str      # 목소리 톤 배정용 한 줄 설명
     age_group: Literal["청년", "중년", "노년", "학생", "초등학생", "유아"] | None = None  # 외형·대사로 추정
     voice_style: str = ""  # 외형·말투로 추정한 목소리 연기 지시 한 줄
-    voice: str = ""        # 보이스 목록에서 목소리 인상에 맞게 고른 추천 보이스
 
 
 class Episode(BaseModel):

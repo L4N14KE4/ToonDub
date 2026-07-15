@@ -2,8 +2,8 @@ import os
 from pathlib import Path
 
 # 모델 ID는 현장에서 AI Studio 목록 확인 후 여기만 교체한다 (spec §3).
-ANALYSIS_MODEL = "gemini-2.5-flash"
-TTS_MODEL = "gemini-2.5-flash-preview-tts"
+ANALYSIS_MODEL = "gemini-3.5-flash"       # 2.5-flash는 신규 키에 404 (2026-07 확인)
+TTS_MODEL = "gemini-3.1-flash-tts-preview"
 
 # 목소리 프리셋 (spec §6-2)
 MALE_VOICES = ["Puck", "Charon", "Fenrir"]

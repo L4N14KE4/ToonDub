@@ -8,11 +8,26 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from config import (ANALYSIS_MODEL, API_KEY, CACHE_DIR, FEMALE_VOICES,
-                    MALE_VOICES, MAX_SPEAKERS, TTS_MODEL, TTS_STYLE)
+from config import (ANALYSIS_MODEL, API_KEY, CACHE_DIR, DEFAULT_PROFILE,
+                    FEMALE_VOICES, MALE_VOICES, MAX_SPEAKERS, TTS_MODEL,
+                    TTS_STYLE, VOICE_DESC, VOICE_PRESETS)
 from models import Character, Cut, Episode
 
-EXTRACT_PROMPT = """당신은 웹툰을 오디오 드라마로 각색하는 전문 각색가입니다.
+
+def _voice_menu(gender: str) -> str:
+    """추출 프롬프트에 넣을 성별별 보이스 목록 (풀 + 프리셋 보이스, 설명 포함).
+
+    교차 성별 보이스(유아남 프리셋의 Leda 등)는 제외 — 모델이 일반 남성 인물에게
+    여성 베이스 보이스를 고르는 것을 막는다. 유아 캐스팅은 프리셋 폴백이 처리.
+    """
+    pool = {"male": MALE_VOICES, "female": FEMALE_VOICES}[gender]
+    other = {"male": FEMALE_VOICES, "female": MALE_VOICES}[gender]
+    presets = [v for (_, g), (v, _) in VOICE_PRESETS.items() if g == gender]
+    return ", ".join(f"{v}({VOICE_DESC[v]})"
+                     for v in dict.fromkeys(pool + presets) if v not in other)
+
+
+EXTRACT_PROMPT = f"""당신은 웹툰을 오디오 드라마로 각색하는 전문 각색가입니다.
 첨부된 웹툰 컷 이미지들을 순서대로 분석해 오디오 드라마 대본을 추출하세요.
 
 규칙:
@@ -25,6 +40,17 @@ EXTRACT_PROMPT = """당신은 웹툰을 오디오 드라마로 각색하는 전�
 7. 주요 등장인물은 최대 2명까지만 characters에 등록한다.
 8. kind="dialogue"인 대사는 말풍선의 경계 상자를 box=[ymin, xmin, ymax, xmax]로 적는다.
    좌표는 그 대사가 속한 컷 이미지 기준 0~1000 정규화 값. 말풍선이 안 보이면 box=null.
+9. 각 인물의 외형(나이 인상·머리 모양·옷차림)과 대사 말투에서 목소리를 추정한다:
+   age_group은 청년|중년|노년|학생|초등학생|유아 중 하나,
+   voice_style은 성우에게 줄 연기 지시 한 줄 — 톤·피치·말투·속도를 구체적으로
+   (예: "낮고 나른한 톤, 말끝을 흐리는 심드렁한 말투").
+10. voice에는 인물 성별의 아래 보이스 중 voice_style과 가장 어울리는 것 하나를 적는다
+   (예: 차분한 인물이면 격정적 보이스 대신 차분한 보이스를 고른다).
+   남성: {_voice_menu("male")}
+   여성: {_voice_menu("female")}
+11. cuts 배열은 첨부 이미지와 반드시 1:1 대응한다 — i번째 이미지가 index=i인 컷 하나가 된다.
+   한 이미지를 여러 컷으로 나누거나 여러 이미지를 한 컷으로 합치지 않는다.
+   (말풍선 box 좌표가 해당 순번 이미지에 그려지므로 어긋나면 안 된다.)
 """
 
 _client: genai.Client | None = None
@@ -75,23 +101,39 @@ def extract_episode(images: list[bytes], api_key: str = "") -> tuple[Episode, bo
 
 
 def cast_voices(characters: list[Character]) -> dict[str, str]:
+    """모델 추천 보이스 → 연령대 프리셋 보이스 → 성별 풀 순으로 배정."""
     male, female = MALE_VOICES.copy(), FEMALE_VOICES.copy()
     casting = {}
     for c in characters[:MAX_SPEAKERS]:
-        pool = {"male": male, "female": female}.get(c.gender)
-        if not pool:  # unknown이거나 해당 풀 소진 → 남은 풀에서
-            pool = male if len(male) >= len(female) else female
-        casting[c.name] = pool.pop(0)
+        hint = getattr(c, "voice", "")
+        preset = VOICE_PRESETS.get((getattr(c, "age_group", None), c.gender))
+        if hint in VOICE_DESC and hint not in casting.values():
+            casting[c.name] = hint
+        elif preset and preset[0] not in casting.values():
+            casting[c.name] = preset[0]
+        else:
+            pool = {"male": male, "female": female}.get(c.gender)
+            if not pool:  # unknown이거나 해당 풀 소진 → 남은 풀에서
+                pool = male if len(male) >= len(female) else female
+            casting[c.name] = pool.pop(0)
+        for p in (male, female):  # 배정된 보이스는 풀에서 제거 (중복 배정 방지)
+            if casting[c.name] in p:
+                p.remove(casting[c.name])
     return casting
 
 
 def build_profiles(characters: list[Character]) -> dict[str, str]:
-    """컷마다 독립 호출되는 TTS에 매번 같은 톤 기준점을 주기 위한 화자 프로필."""
-    gender_ko = {"male": "남성", "female": "여성"}
-    return {
-        c.name: ", ".join(filter(None, [gender_ko.get(c.gender), c.personality]))
-        for c in characters
-    }
+    """컷마다 독립 호출되는 TTS에 매번 같은 톤 기준점을 주기 위한 화자 프로필.
+
+    연령대 프리셋 톤(추정 성공 시) + 추정 목소리 스타일 + 성격 한 줄을 합친다.
+    """
+    profiles = {}
+    for c in characters:
+        preset = VOICE_PRESETS.get((getattr(c, "age_group", None), c.gender))
+        base = preset[1] if preset else DEFAULT_PROFILE.get(c.gender)
+        profiles[c.name] = ", ".join(
+            filter(None, [base, getattr(c, "voice_style", ""), c.personality]))
+    return profiles
 
 
 def synthesize_cut(cut: Cut, casting: dict[str, str],

@@ -60,6 +60,8 @@ if files and st.button("▶ 오디오 드라마 만들기", type="primary"):
     st.session_state.update(
         episode=episode, casting=casting, profiles=profiles, images=images,
         audio=audio, line_audio=line_audio, errors=errors, cache_hits=hits, api_key=api_key,
+        # 추정 연령대를 선택 상태로 미리 심어 첫 렌더에서 프리셋 재적용이 안 일어나게 함
+        age_sel={c.name: getattr(c, "age_group", None) for c in episode.characters},
     )
     if hits:
         st.rerun()  # 사이드바 뱃지 반영
@@ -81,19 +83,26 @@ if "episode" in st.session_state:
             ch.gender, config.MALE_VOICES + config.FEMALE_VOICES
         )
         presets = [v for (_, g), (v, _) in config.VOICE_PRESETS.items() if g == gkey]
+        inferred = getattr(ch, "age_group", None)
         with col:
             st.markdown(f"**{ch.name}** — {ch.personality}")
-            age = st.pills("연령대", config.AGE_GROUPS, key=f"age_{ch.name}")
+            if getattr(ch, "voice_style", ""):
+                st.caption(f"추정 목소리: {ch.voice_style}")
+            extra = [casting[ch.name]]  # 현재 보이스(풀 밖 프리셋 보이스 포함)는 항상 선택지에
+            age = st.pills("연령대", config.AGE_GROUPS, key=f"age_{ch.name}",
+                           default=inferred if inferred in config.AGE_GROUPS else None)
             if age and age != ages.get(ch.name):  # 프리셋 선택 → 보이스+프로필 동시 적용
-                voice, new_profiles[ch.name] = config.VOICE_PRESETS[(age, gkey)]
+                voice, prompt = config.VOICE_PRESETS[(age, gkey)]
+                new_profiles[ch.name] = ", ".join(filter(None, [prompt, ch.personality]))
                 taken = {v for n, v in new_casting.items() if n != ch.name}
                 if voice in taken:  # 다른 캐릭터와 같은 보이스가 되면 미사용 보이스로
                     voice = next((v for v in presets + pool if v not in taken), voice)
                 st.session_state[f"voice_{ch.name}"] = voice  # 아래 목소리 pills 동기화
+                extra.append(voice)
             ages[ch.name] = age
             new_casting[ch.name] = st.pills(
                 "목소리",
-                list(dict.fromkeys(pool + presets + [casting[ch.name]])),
+                list(dict.fromkeys(pool + extra)),
                 default=casting[ch.name],
                 key=f"voice_{ch.name}",
                 format_func=lambda v: f"{v} ({config.VOICE_DESC.get(v, '')})",

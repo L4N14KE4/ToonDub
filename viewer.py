@@ -16,7 +16,7 @@ GUTTER = 56      # ▶ 버튼이 놓이는 우측 여백(px)
 
 CSS = f"""
 body{{margin:0;font-family:sans-serif}}
-#strip{{position:relative;width:{DISPLAY_W + GUTTER}px}}
+#strip{{position:relative;width:{DISPLAY_W + GUTTER}px;margin:0 auto}}
 .cut{{position:relative;width:{DISPLAY_W}px}}
 .cut img{{display:block;width:100%}}
 .bubble{{position:absolute;cursor:pointer;background-repeat:no-repeat;

@@ -31,9 +31,10 @@ EXTRACT_PROMPT = """당신은 웹툰을 오디오 드라마로 각색하는 전�
    age_group은 청년|중년|노년|학생|초등학생|유아 중 하나,
    voice_style은 성우에게 줄 연기 지시 한 줄 — 톤·피치·말투·속도를 구체적으로
    (예: "낮고 나른한 톤, 말끝을 흐리는 심드렁한 말투").
-10. cuts 배열은 첨부 이미지와 반드시 1:1 대응한다 — i번째 이미지가 index=i인 컷 하나가 된다.
+10. 각 이미지 앞에 "이미지 N:" 라벨이 붙어 있다. cuts 배열은 이미지와 반드시 1:1 대응하며,
+   각 컷의 index는 그 라벨의 N(1부터 시작)과 정확히 같아야 한다. 컷 개수 = 이미지 개수.
    한 이미지를 여러 컷으로 나누거나 여러 이미지를 한 컷으로 합치지 않는다.
-   (말풍선 box 좌표가 해당 순번 이미지에 그려지므로 어긋나면 안 된다.)
+   (말풍선 box 좌표가 해당 번호 이미지에 그려지므로 어긋나면 안 된다.)
 """
 
 _client: genai.Client | None = None
@@ -62,10 +63,12 @@ def extract_episode(images: list[bytes], api_key: str = "") -> tuple[Episode, bo
     client = get_client(api_key)
 
     def call() -> Episode | None:
+        parts: list = []
+        for n, b in enumerate(images, 1):  # 라벨로 컷↔이미지 정렬을 앵커링 (규칙 10)
+            parts += [f"이미지 {n}:", types.Part.from_bytes(data=b, mime_type="image/png")]
         resp = client.models.generate_content(
             model=ANALYSIS_MODEL,
-            contents=[types.Part.from_bytes(data=b, mime_type="image/png") for b in images]
-                     + [EXTRACT_PROMPT],
+            contents=parts + [EXTRACT_PROMPT],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=Episode,
@@ -77,6 +80,10 @@ def extract_episode(images: list[bytes], api_key: str = "") -> tuple[Episode, bo
         ep = call()
     except Exception:
         ep = call()  # 파싱/일시 오류 1회 재시도 (spec §9)
+
+    if ep.cuts and min(c.index for c in ep.cuts) == 0:
+        for c in ep.cuts:  # 모델이 0부터 세면 뷰어의 1-기반 매핑이 전부 밀린다 → 보정
+            c.index += 1
 
     CACHE_DIR.mkdir(exist_ok=True)
     path.write_text(ep.model_dump_json(indent=2))

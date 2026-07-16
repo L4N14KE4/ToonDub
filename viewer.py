@@ -1,4 +1,4 @@
-"""통짜 이미지 뷰어: 컷 이미지를 이어붙인 한 장 + 컷별 ▶ 버튼 + 말풍선 클릭 재생.
+"""통짜 이미지 뷰어: 컷 이미지를 이어붙인 한 장 + 말풍선별 ▶ 버튼 + 말풍선 클릭 재생.
 
 말풍선을 누르면 해당 영역이 살짝 확대되며(bubble zoom) 그 대사 오디오가 재생된다.
 좌표는 추출 단계가 컷 이미지 기준 0~1000으로 반환한 box를 %로 변환해 쓴다.
@@ -11,7 +11,7 @@ from pathlib import Path
 import streamlit.components.v1 as components
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-DISPLAY_W = 680  # 이미지 표시 폭(px). 핫스팟은 %-좌표라 폭을 바꿔도 따라온다
+DISPLAY_W = 520  # 이미지 표시 폭(px). 핫스팟은 %-좌표라 폭을 바꿔도 따라온다
 GUTTER = 56      # ▶ 버튼이 놓이는 우측 여백(px)
 
 CSS = f"""
@@ -182,7 +182,7 @@ def render(images: list[bytes], episode, cut_audio: dict, line_audio: dict):
         if cut and cut_audio.get(cut.index):
             audio_srcs[f"c{cut.index}"] = cut_audio[cut.index]
 
-        hotspots = []
+        hotspots, btns = [], []
         for j, line in enumerate(cut.lines if cut else []):
             if line.kind != "dialogue" or not line.box or len(line.box) != 4:
                 continue
@@ -215,12 +215,15 @@ def render(images: list[bytes], episode, cut_audio: dict, line_audio: dict):
                 f'height:{(y1 - y0) / 10}%;{shape}'
                 f'background-image:url(\'{bg}\');background-size:100% 100%"></div>'
             )
+            btns.append(  # 말풍선마다 우측 여백에 ▶ — 풍선 세로 중앙에 정렬 (인라인 top이 CSS의 top:50% 덮음)
+                f'<button class="play" data-audio="{aid}" style="top:{(y0 + y1) / 20}%">▶</button>'
+            )
 
-        btn = (f'<button class="play" data-audio="c{cut.index}">▶</button>'
-               if cut and f"c{cut.index}" in audio_srcs else "")
+        if not btns and cut and f"c{cut.index}" in audio_srcs:  # 말풍선 없는 컷(내레이션 등)은 컷 ▶ 유지
+            btns.append(f'<button class="play" data-audio="c{cut.index}">▶</button>')
         body.append(
             f'<div class="cut"><img src="{_uri("image/png", png)}">'
-            f'{"".join(hotspots)}{btn}</div>'
+            f'{"".join(hotspots)}{"".join(btns)}</div>'
         )
 
     audio_tags = "".join(

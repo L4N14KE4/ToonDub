@@ -1,4 +1,6 @@
 """ToonDub — Streamlit UI + 파이프라인 오케스트레이션."""
+import time
+
 import streamlit as st
 
 import config
@@ -8,7 +10,7 @@ from gemini_client import (build_profiles, cast_voices, extract_episode,
 
 def dub_all(episode, casting, profiles, api_key, status):
     """통짜 생성(한 테이크 → 일관성) 우선, 분할 실패 시 컷별 생성 폴백."""
-    status.update(label="에피소드 통짜 더빙 중...")
+    status.update(label="에피소드 더빙 중...")
     audio, line_audio, hit = synthesize_episode(episode, casting, profiles, api_key)
     if audio is not None:
         return audio, line_audio, {}, hit
@@ -24,7 +26,15 @@ from slicer import slice_strip
 import viewer
 
 st.set_page_config(page_title="ToonDub", page_icon="🎧", layout="wide")
-st.title("🎧 ToonDub — 읽는 웹툰에서, 듣는 웹툰으로")
+st.title("ToonDub — 읽는 웹툰에서, 듣는 웹툰으로")
+
+if "episode" not in st.session_state:  # 첫 방문 랜딩 안내 — 결과가 생기면 숨김
+    st.markdown("##### 웹툰 이미지를 올리면, AI가 성우처럼 연기하는 오디오 드라마로 만들어 드립니다.")
+    c1, c2, c3 = st.columns(3)
+    c1.markdown("**1. 업로드** 🖼️\n\n웹툰 컷 이미지 여러 장, 또는 세로로 긴 스크롤 원본 한 장을 그대로 올리세요. 컷은 자동으로 나눠 드립니다.")
+    c2.markdown("**2. AI 더빙** 🎙️\n\nAI가 말풍선의 대사와 말하는 캐릭터를 알아내고, 캐릭터마다 어울리는 목소리를 골라 감정을 담아 연기합니다.")
+    c3.markdown("**3. 듣기** 🎧\n\n말풍선을 누르면 그 대사가 바로 재생됩니다. 목소리가 마음에 안 들면 클릭 한 번으로 바꿔서 다시 들을 수 있어요.")
+    st.divider()
 
 with st.sidebar:
     api_key = st.text_input("GEMINI_API_KEY", value=config.API_KEY, type="password")
@@ -50,11 +60,13 @@ if files and st.button("▶ 오디오 드라마 만들기", type="primary"):
         episode, hit = extract_episode(images, api_key)
         if hit:
             hits.append("대본")
+            time.sleep(2)  # ponytail: 캐시 히트가 즉시 끝나면 안 돌린 것처럼 보임 → 실제 호출처럼 로딩 연출
         casting = cast_voices(episode.characters)
         profiles = build_profiles(episode.characters)
         audio, line_audio, errors, tts_hit = dub_all(episode, casting, profiles, api_key, status)
         if tts_hit:
             hits.append("더빙")
+            time.sleep(2)  # "에피소드 더빙 중..." 라벨 상태로 머묾
         status.update(label="완료", state="complete")
 
     st.session_state.update(
@@ -117,7 +129,7 @@ if "episode" in st.session_state:
         s["audio"], s["line_audio"], s["errors"] = audio, line_audio, errors
         st.rerun()
 
-    st.caption("말풍선을 누르면 그 대사가, 컷 오른쪽 ▶를 누르면 컷 전체가 재생됩니다")
+    st.caption("말풍선이나 그 옆 ▶를 누르면 해당 대사가 재생됩니다 (컷 전체 재생은 아래 '대본'에서)")
     viewer.render(s["images"], episode, s["audio"], s.get("line_audio", {}))
 
     with st.expander("대본"):

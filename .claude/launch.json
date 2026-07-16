@@ -1,0 +1,32 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "toondub-8501",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "set -a; source .env; set +a; exec .venv/bin/streamlit run app.py --server.port 8501 --server.headless true"
+      ],
+      "port": 8501
+    },
+    {
+      "name": "toondub",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "set -a; source .env; set +a; exec .venv/bin/streamlit run app.py --server.port 8502 --server.headless true"
+      ],
+      "port": 8502
+    },
+    {
+      "name": "toondub-8503",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "set -a; source .env; set +a; exec .venv/bin/streamlit run app.py --server.port 8503 --server.headless true"
+      ],
+      "port": 8503
+    }
+  ]
+}

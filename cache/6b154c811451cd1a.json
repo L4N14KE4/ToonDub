@@ -114,9 +114,9 @@
           ]
         },
         {
-          "speaker": "여학생",
+          "speaker": "남학생",
           "text": "왜...?",
-          "emotion": "아무것도 모른다는 듯 되묻는",
+          "emotion": "영문을 몰라 조심스럽게 되묻는",
           "kind": "dialogue",
           "box": [
             259,

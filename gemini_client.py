@@ -313,6 +313,11 @@ def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
     # 짧은 무음 경계 벌점: 글자 수 신호가 주, 벌점은 동률 깨기 수준.
     # ponytail: 오분할 재발 시 PEN_SCALE부터 조정 (클수록 벌점 약함)
     pen = [max(0, int(2.5 * rate) - d) // PEN_SCALE for d in dur]
+    # 대사 구간 안에 긴 침묵(>1.5s ≈ 마커)을 삼키면 벌점 — 연기용 쉼(≤1.5s)은 무료.
+    # 글자 수 합이 우연히 맞아도 진짜 마커를 건너뛴 배정이 이기지 못하게 한다.
+    swal = [0]
+    for d in dur[1:]:
+        swal.append(swal[-1] + max(0, d - int(1.5 * rate)))
     INF = float("inf")
     dp = [[INF] * (K + 1) for _ in range(n + 1)]
     back = [[0] * (K + 1) for _ in range(n + 1)]
@@ -324,6 +329,7 @@ def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
                 if dp[i - 1][kp] == INF:
                     continue
                 c = (dp[i - 1][kp] + abs(speech(kp, k) - exp[i - 1])
+                     + (swal[k - 1] - swal[kp] if k > kp else 0)
                      + (pen[k] if i < n else 0))
                 if c < dp[i][k]:
                     dp[i][k], back[i][k] = c, kp

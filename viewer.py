@@ -114,24 +114,37 @@ def _bubble_mask(png: bytes, box: tuple[int, ...],
         mx, my = (bx0 + bx1) // 2 - cx0, (by0 + by1) // 2 - cy0
         qx, qy = max(1, (bx1 - bx0) // 4), max(1, (by1 - by0) // 4)
         seeds = [(mx, my), (mx, my - qy), (mx, my + qy), (mx - qx, my), (mx + qx, my)]
-        work = crop.copy()
-        filled = False
-        for p in seeds:
-            if gray.getpixel(p) >= 220 and work.getpixel(p) != (255, 0, 255):
-                ImageDraw.floodfill(work, p, (255, 0, 255), thresh=60)
-                filled = True
-        if not filled:
-            return None  # 내부가 흰색이 아닌 말풍선 → 타원 폴백
 
-        r, g, b = work.split()  # 마젠타(255,0,255)로 채워진 픽셀만 추출
-        mask = ImageChops.multiply(
-            ImageChops.multiply(r.point(lambda v: 255 if v > 250 else 0),
-                                b.point(lambda v: 255 if v > 250 else 0)),
-            g.point(lambda v: 255 if v < 5 else 0),
-        )
+        def flood_mask(th: int):
+            work = crop.copy()
+            filled = False
+            for p in seeds:
+                if gray.getpixel(p) >= 220 and work.getpixel(p) != (255, 0, 255):
+                    ImageDraw.floodfill(work, p, (255, 0, 255), thresh=th)
+                    filled = True
+            if not filled:
+                return None  # 내부가 흰색이 아닌 말풍선
+            r, g, b = work.split()  # 마젠타(255,0,255)로 채워진 픽셀만 추출
+            return ImageChops.multiply(
+                ImageChops.multiply(r.point(lambda v: 255 if v > 250 else 0),
+                                    b.point(lambda v: 255 if v > 250 else 0)),
+                g.point(lambda v: 255 if v < 5 else 0),
+            )
+
+        def full_span(mb) -> bool:  # 캔버스 폭/높이를 거의 다 차지 = 흰 배경으로 누수
+            return mb[2] - mb[0] >= cw - 2 or mb[3] - mb[1] >= ch - 2
+
+        mask = flood_mask(60)
+        if mask is None:
+            return None  # 타원 폴백
         mbox = mask.getbbox()
         if mbox is None:
             return None
+        if full_span(mbox):  # 테두리 틈(꼬리 등)으로 샘 → 더 엄격한 채움으로 1회 재시도
+            mask = flood_mask(25)
+            mbox = mask.getbbox() if mask else None
+            if mbox is None or full_span(mbox):
+                return None  # 못 막는 누수 — 타원 폴백이 낫다
         # 패딩 여유가 있던 방향의 경계까지 닿음 = 풍선이 더 크거나 밖으로 샘
         if ((mbox[0] <= 1 and cx0 > 0) or (mbox[1] <= 1 and cy0 > 0)
                 or (mbox[2] >= cw - 1 and cx1 < w) or (mbox[3] >= ch - 1 and cy1 < H)):

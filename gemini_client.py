@@ -122,8 +122,13 @@ def build_profiles(characters: list[Character]) -> dict[str, str]:
     """
     profiles = {}
     for c in characters:
-        preset = VOICE_PRESETS.get((getattr(c, "age_group", None), c.gender))
-        base = preset[1] if preset else DEFAULT_PROFILE.get(c.gender)
+        age = getattr(c, "age_group", None)
+        preset = VOICE_PRESETS.get((age, c.gender))
+        # 프리셋 프로필은 프리셋 보이스가 실제 캐스팅되는 연령대에서만 (cast_voices와 같은 규칙).
+        # 기본 캐스팅(Charon 저음)에 청년 프리셋의 '밝고 경쾌' 문구가 붙으면
+        # 남성 대사 피치가 여성 음역까지 끌려 올라간다 (sample2 실측)
+        base = (preset[1] if preset and age in DISTINCT_AGES
+                else DEFAULT_PROFILE.get(c.gender))
         profiles[c.name] = ", ".join(
             filter(None, [base, getattr(c, "voice_style", ""), c.personality]))
     return profiles
@@ -215,7 +220,11 @@ def synthesize_episode(episode: Episode, casting: dict[str, str],
     prompt = (
         f"연기 지시: {TTS_STYLE}\n"
         + (f"화자 고정 프로필(모든 대사에서 이 톤 유지): {profile}\n" if profile else "")
-        + "다음 웹툰 에피소드 전체를 한 번에 이어서 연기해 주세요. 괄호는 감정 지시입니다. "
+        # 화자 명단을 명시(공식 멀티스피커 예시 형식) — 라벨↔보이스 결합이 풀려
+        # 짧은 추임새가 상대 화자 목소리로 새는 것을 줄인다 (sample2 실측)
+        + f"다음 웹툰 에피소드 전체를 화자 {', '.join(speakers)}의 대화로 한 번에 "
+          "이어서 연기해 주세요. 각 화자는 자기 이름이 붙은 대사만, 처음 정해진 자기 "
+          "목소리로만 말합니다. 괄호는 감정 지시입니다. "
           "'(3초간 완전한 침묵)' 표시에서는 반드시 3초 동안 아무 소리도 내지 마세요.\n\n"
         + "\n\n(3초간 완전한 침묵)\n\n".join(parts)
     )
@@ -330,7 +339,10 @@ def _split_pcm_at_silence(pcm: bytes, weights: list[int], rate: int = 24000,
                     continue
                 c = (dp[i - 1][kp] + abs(speech(kp, k) - exp[i - 1])
                      + (swal[k - 1] - swal[kp] if k > kp else 0)
-                     + (pen[k] if i < n else 0))
+                     + (pen[k] if i < n else 0)
+                     # 대사 통삼킴(빈 세그먼트)은 마커가 정말 소실됐을 때의 최후 수단 —
+                     # 실제 무음 후보가 있으면 그쪽이 이기도록 고정 벌점 (진짜? 삼킴 실측)
+                     + (rate if k == kp else 0))
                 if c < dp[i][k]:
                     dp[i][k], back[i][k] = c, kp
     if dp[n][K] > total_speech:  # 전체적으로 크게 어긋남 = 정렬 실패 → 폴백
